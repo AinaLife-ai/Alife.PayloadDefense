@@ -80,7 +80,7 @@ BufferGroupMessage(messageSource, $"{speaker}:{content}");   // → "[123456789(
 - **QChat 热重载 / 延迟连接**：优先从 `ChatActivity.Container.Instances` 取当前活动 QChatService；QChat 重载后重置回填状态、自动换订阅；客户端断开/重建时 `EnsureClientCurrent` 重新挂接；旧客户端退订。
 - **热配置**：`PromptEnabled` 切换即时生效（开启只注入一次、关闭清空）；原有白名单/额外正则热更新保留。
 - **内存收敛**：每会话缓冲超过 1 小时无新消息时清理（判定会走 Unverified 放行，不会误伤）；配置/缓冲上限保持。
-- 验证：Alife v5.8.4 编译 **0 error / 0 warning**；注入防御真值表 **57/57**（含 QChat v5.8 `connection.Active` 换客户端重订阅、@全体成员/引用消息/json/xml/文件/按钮等新格式）；真实旧 QChat 事件/回填测试全过。
+- 验证：Alife v5.8.4 编译 **0 error / 0 warning**；注入防御真值表 **58/58**（含 QChat v5.8 `connection.Active` 换客户端重订阅、@全体成员/引用消息/json/xml/文件/按钮等新格式）；真实旧 QChat 事件/回填测试全过。
 
 ### 5.0.12（2026-11-23）
 

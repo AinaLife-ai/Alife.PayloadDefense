@@ -145,8 +145,6 @@ public class PayloadDefenseModule(
     private static readonly Regex SpaceRegex = new(@"\s+", RegexOptions.Compiled);
     private static readonly Regex MediaMarkerRegex =
         new(@"\[(?:图片|语音|音频|视频|表情|文件|卡片|音乐|合并转发|嵌套转发消息|转发消息|button|下载地址不可用)(?:[:：][^\]]*)?\]", RegexOptions.Compiled);
-    /// <summary>v5.8.4 ReadAsync 的 json/xml 段：[json: {…}] / [xml: …]；data 可含嵌套 ]，用贪婪匹配到最后一个 ]。</summary>
-    private static readonly Regex JsonXmlMarkerRegex = new(@"\[(?:json|xml):[\s\S]*\]", RegexOptions.Compiled);
     /// <summary>其它新段类型的裸标记（如 [button]/[rps]/[dice]）；与 raw CQ 段对齐。</summary>
     private static readonly Regex GenericTypeMarkerRegex = new(@"\[[a-z][a-z0-9_]*(?:[:：][^\]]*)?\]", RegexOptions.Compiled);
     private static readonly Regex AtMarkerRegex = new(@"@全体成员|@-?\d+", RegexOptions.Compiled);
@@ -1139,13 +1137,54 @@ public class PayloadDefenseModule(
             ? text
             : ZeroWidthRegex.Replace(text, "");
 
+    /// <summary>剥除 [json: …] / [xml: …] 段；按方括号配对（并跳过 JSON 字符串内括号）找到真正结束位置，
+    /// 避免贪婪正则把后面的正文/其它标记一起吃掉导致真实消息误判。</summary>
+    private static string StripJsonXmlMarkers(string text)
+    {
+        if (string.IsNullOrEmpty(text) ||
+            (text.IndexOf("[json:", StringComparison.OrdinalIgnoreCase) < 0 &&
+             text.IndexOf("[xml:", StringComparison.OrdinalIgnoreCase) < 0))
+            return text;
+        var sb = new StringBuilder(text.Length);
+        int i = 0;
+        while (i < text.Length)
+        {
+            int json = text.IndexOf("[json:", i, StringComparison.OrdinalIgnoreCase);
+            int xml = text.IndexOf("[xml:", i, StringComparison.OrdinalIgnoreCase);
+            int start = json < 0 ? xml : xml < 0 ? json : Math.Min(json, xml);
+            if (start < 0) { sb.Append(text, i, text.Length - i); break; }
+            sb.Append(text, i, start - i);
+            int depth = 0; bool inString = false, escape = false; int j = start;
+            for (; j < text.Length; j++)
+            {
+                char c = text[j];
+                if (inString)
+                {
+                    if (escape) escape = false;
+                    else if (c == '\\') escape = true;
+                    else if (c == '"') inString = false;
+                    continue;
+                }
+                if (c == '"') { inString = true; continue; }
+                if (c == '[') depth++;
+                else if (c == ']')
+                {
+                    depth--;
+                    if (depth == 0) { j++; break; }
+                }
+            }
+            i = j;
+        }
+        return sb.ToString();
+    }
+
     private static string Normalize(string text)
     {
         if (string.IsNullOrEmpty(text)) return "";
         string t = ZeroWidthRegex.Replace(text, "");
         t = CqBlockRegex.Replace(UnescapeCqEntities(t), "");
         t = FaceMarkerRegex.Replace(t, "");
-        t = JsonXmlMarkerRegex.Replace(t, "");   // 新 QChat json/xml 段（data 可含嵌套 ]）
+        t = StripJsonXmlMarkers(t);              // 新 QChat json/xml 段（data 可含嵌套 ]，按括号配对剥除）
         t = MediaMarkerRegex.Replace(t, "");     // [图片]/[语音]/[视频]/[卡片]/[合并转发]/[文件]/[下载地址不可用]… 与 CQ 码对齐
         t = GenericTypeMarkerRegex.Replace(t, ""); // [button]/[rps]/[dice] 等未知段的裸标记
         t = AtMarkerRegex.Replace(t, "");        // @123456 / @全体成员 与 [CQ:at] 对齐

@@ -144,15 +144,19 @@ public class PayloadDefenseModule(
     private static readonly Regex FaceMarkerRegex = new(@"\[表情[:：]\s*\d+\]", RegexOptions.Compiled);
     private static readonly Regex SpaceRegex = new(@"\s+", RegexOptions.Compiled);
     private static readonly Regex MediaMarkerRegex =
-        new(@"\[(?:图片|语音|音频|视频|表情|文件|卡片|音乐|合并转发|嵌套转发消息|转发消息)(?:[:：][^\]]*)?\]", RegexOptions.Compiled);
-    private static readonly Regex AtMarkerRegex = new(@"@-?\d+", RegexOptions.Compiled);
+        new(@"\[(?:图片|语音|音频|视频|表情|文件|卡片|音乐|合并转发|嵌套转发消息|转发消息|button|下载地址不可用)(?:[:：][^\]]*)?\]", RegexOptions.Compiled);
+    /// <summary>v5.8.4 ReadAsync 的 json/xml 段：[json: {…}] / [xml: …]；data 可含嵌套 ]，用贪婪匹配到最后一个 ]。</summary>
+    private static readonly Regex JsonXmlMarkerRegex = new(@"\[(?:json|xml):[\s\S]*\]", RegexOptions.Compiled);
+    /// <summary>其它新段类型的裸标记（如 [button]/[rps]/[dice]）；与 raw CQ 段对齐。</summary>
+    private static readonly Regex GenericTypeMarkerRegex = new(@"\[[a-z][a-z0-9_]*(?:[:：][^\]]*)?\]", RegexOptions.Compiled);
+    private static readonly Regex AtMarkerRegex = new(@"@全体成员|@-?\d+", RegexOptions.Compiled);
     private static readonly Regex PokeLineRegex = new(@"^\s*戳了戳\s+@?-?\d+\s*$", RegexOptions.Compiled);
     /// <summary>
     /// 引用回复在「可读化」后会在行首加 [对“{userId}：{内容}”的回复]（Alife FilterReply 的真实格式），
     /// raw 里只有 [CQ:reply,id=…]，两边对不上 ⇒ 必须剥掉该前缀再比对（此前只剥 [回复 …]，漏了真实格式）
     /// </summary>
     private static readonly Regex ReplyMarkerRegex =
-        new(@"^\s*(?:\[对[“""][\s\S]*?[”""]的回复\]|\[对其他消息的回复\]|\[回复[^\]]*\])\s*", RegexOptions.Compiled);
+        new(@"^\s*(?:\[对[“""][\s\S]*?[”""]的回复\]|\[对其他消息的回复\]|\[引用消息[^\]]*\]|\[回复[^\]]*\])\s*", RegexOptions.Compiled);
 
     /// <summary>
     /// OneBot v11 的 raw_message 会把 CQ 特殊字符转义（`[`→&amp;#91;、`]`→&amp;#93;、`&amp;`→&amp;amp;、`,`→&amp;#44;）,
@@ -1141,9 +1145,11 @@ public class PayloadDefenseModule(
         string t = ZeroWidthRegex.Replace(text, "");
         t = CqBlockRegex.Replace(UnescapeCqEntities(t), "");
         t = FaceMarkerRegex.Replace(t, "");
-        t = MediaMarkerRegex.Replace(t, "");     // [图片]/[语音]/[视频]/[卡片]/[合并转发]… 与 CQ 码对齐
-        t = AtMarkerRegex.Replace(t, "");        // @123456 与 [CQ:at,qq=123456] 对齐
-        t = ReplyMarkerRegex.Replace(t, "");     // [回复 …] 只在可读化文本里出现
+        t = JsonXmlMarkerRegex.Replace(t, "");   // 新 QChat json/xml 段（data 可含嵌套 ]）
+        t = MediaMarkerRegex.Replace(t, "");     // [图片]/[语音]/[视频]/[卡片]/[合并转发]/[文件]/[下载地址不可用]… 与 CQ 码对齐
+        t = GenericTypeMarkerRegex.Replace(t, ""); // [button]/[rps]/[dice] 等未知段的裸标记
+        t = AtMarkerRegex.Replace(t, "");        // @123456 / @全体成员 与 [CQ:at] 对齐
+        t = ReplyMarkerRegex.Replace(t, "");     // [对“…”的回复]/[引用消息…]/[回复 …] 只在可读化文本里出现
         t = SpaceRegex.Replace(t, " ").Trim();
         return t;
     }

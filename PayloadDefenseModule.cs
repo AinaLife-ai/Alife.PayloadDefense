@@ -662,6 +662,8 @@ public class PayloadDefenseModule(
 
             if (_eventBridge == null || _eventBridgeHandlerType != eventInfo.EventHandlerType)
             {
+                // 先摘掉旧委托，再换新桥接，避免事件类型变化时旧委托残留。
+                if (_client != null) Unsubscribe();
                 _eventBridge = CreateEventBridge(eventInfo.EventHandlerType!);
                 _eventBridgeHandlerType = eventInfo.EventHandlerType;
                 if (_eventBridge == null) return;

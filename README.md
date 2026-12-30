@@ -71,6 +71,16 @@ BufferGroupMessage(messageSource, $"{speaker}:{content}");   // → "[123456789(
 <details>
 <summary>点开查看历史版本（默认折叠）</summary>
 
+### 5.0.13（2026-12-31）
+
+**适配 Alife v5.8.4 新 QChat 连接架构 + 长期运行加固**
+
+- **QChat v5.8 客户端获取**：`QChatService` 移除 `oneBotClient`，客户端在 `private QChatConnection connection.Active`。`GetCurrentClient()` 优先反射新字段，保留旧 `oneBotClient` 回退；支持 OneBotClient 与 QQ 官方机器人后端，事件桥接保持可用。
+- **QChat 热重载 / 延迟连接**：优先从 `ChatActivity.Container.Instances` 取当前活动 QChatService；QChat 重载后重置回填状态、自动换订阅；客户端断开/重建时 `EnsureClientCurrent` 重新挂接；旧客户端退订。
+- **热配置**：`PromptEnabled` 切换即时生效（开启只注入一次、关闭清空）；原有白名单/额外正则热更新保留。
+- **内存收敛**：每会话缓冲超过 1 小时无新消息时清理（判定会走 Unverified 放行，不会误伤）；配置/缓冲上限保持。
+- 验证：Alife v5.8.4 编译 **0 error / 0 warning**；注入防御真值表 **46/46**（含 QChat v5.8 `connection.Active` 换客户端重订阅）；真实旧 QChat 事件/回填测试全过。
+
 ### 5.0.12（2026-11-23）
 
 **采集口径不可靠时 fail-open（进一步降低误伤）**

@@ -172,7 +172,7 @@ public class PayloadDefenseModule(
         return t.Replace("&amp;", "&");   // 最后解 amp，避免二次解码
     }
 
-    private const string ModuleVersion = "5.0.12";
+    private const string ModuleVersion = "5.0.13";
     private const string BlockMark = "【注入已拦·伪造发言人】";
     // 常驻提示只做「辅助定调」：真正起作用的是行内标注（离内容最近）。
     // 保持静态 ⇒ 不破坏提示词前缀缓存；长度控制在 ~50 token。
@@ -229,8 +229,10 @@ public class PayloadDefenseModule(
     private DateTime _startedAt = DateTime.UtcNow;
     private DateTime _lastSubscribeTry = DateTime.MinValue;
     private DateTime _lastSubscribeCheck = DateTime.MinValue;
+    private DateTime _lastBufferPrune = DateTime.MinValue;
     private List<Regex> _extraRegex = new();
     private HashSet<long> _whitelist = new();
+    private bool _promptApplied;
 
     // ═══════════════════════════════════════════════════════════
     //  生命周期
@@ -253,8 +255,7 @@ public class PayloadDefenseModule(
             logger.LogInformation("注入防御：QQ 聊天模块未启用，防御待机（不会自动开启 QQ 聊天）；启用后会自动接入");
         }
 
-        if (Configuration.PromptEnabled)
-            interactor.Prompt(PromptLine);   // 只注入一次 ⇒ 前缀稳定，利于缓存
+        ApplyPrompt();   // 只注入一次 ⇒ 前缀稳定，利于缓存；热配置切换由 OnUpdate 处理
 
         logger.LogInformation("注入防御 v{Ver} 已启用：mode={Mode} 真消息校验={Check} 缓冲=最近{N}条/会话",
             ModuleVersion,
@@ -275,6 +276,8 @@ public class PayloadDefenseModule(
     protected override async Task OnUpdate()
     {
         if (_destroyed) return;
+        ApplyPrompt();
+        PruneInactiveBuffers();
         // QChat 可能被用户后开启/后关闭：只在容器里仍然存在时才认为有效，绝不构造 spare。
         if (_qChatService != null && !ChatActivity.Container.Instances.Contains(_qChatService))
         {
@@ -282,6 +285,7 @@ public class PayloadDefenseModule(
             _qChatService = null;
             _qChatType = null;
             _client = null;
+            _qchatBackfilled = false;
         }
 
         if (_qChatService == null)
@@ -325,9 +329,20 @@ public class PayloadDefenseModule(
 
         try
         {
+            // QChat 插件热重载后容器里会出现新实例；优先取当前活动实例，避免拿旧类型去构造/解析。
+            object? existing = ChatActivity?.Container?.Instances
+                .FirstOrDefault(o => o.GetType().FullName == "Alife.Function.QChat.QChatService");
+            if (existing != null)
+            {
+                _qChatService = existing;
+                _qChatType = existing.GetType();
+                _qchatBackfilled = false;
+                return;
+            }
             // 默认 allowSpare=false：QChat 未启用时 RequireInstance 会拒绝，绝不构造 spare。
-            _qChatService = await ChatActivity.Container.RequireInstance(qchatType);
+            _qChatService = await ChatActivity!.Container.RequireInstance(qchatType);
             _qChatType = qchatType;
+            _qchatBackfilled = false;
         }
         catch
         {
@@ -341,9 +356,13 @@ public class PayloadDefenseModule(
         try
         {
             if (_qChatService == null) return;
-            FieldInfo? field = FindOneBotClientField();
-            object? client = field?.GetValue(_qChatService);
-            if (client != null && !ReferenceEquals(client, _client))
+            object? client = GetCurrentClient();
+            if (client == null)
+            {
+                if (_client != null) Unsubscribe();
+                return;
+            }
+            if (!ReferenceEquals(client, _client))
             {
                 _subscribed = false;
                 TrySubscribe();
@@ -362,6 +381,41 @@ public class PayloadDefenseModule(
         Unsubscribe();
         _buffers.Clear();
         return Task.CompletedTask;
+    }
+
+    /// <summary>常驻安全定调热配置：开启时只注入一次，关闭时清空；避免切换后残留旧提示。</summary>
+    private void ApplyPrompt()
+    {
+        if (Configuration.PromptEnabled)
+        {
+            if (_promptApplied) return;
+            interactor.Prompt(PromptLine);
+            _promptApplied = true;
+        }
+        else if (_promptApplied)
+        {
+            interactor.Prompt("");
+            _promptApplied = false;
+        }
+    }
+
+    /// <summary>定期清掉 1 小时无新消息的空/陈旧会话缓冲，避免长期运行时按会话数无界增长。
+    /// 清掉后若旧上下文再次出现，判定会走 Unverified 放行，不会误伤。</summary>
+    private void PruneInactiveBuffers()
+    {
+        DateTime now = DateTime.UtcNow;
+        if (now - _lastBufferPrune < TimeSpan.FromMinutes(1)) return;
+        _lastBufferPrune = now;
+        long cutoff = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 3600;
+        lock (_bufLock)
+        {
+            foreach (var pair in _buffers)
+            {
+                SessionBuf buf = pair.Value;
+                if (buf.All.Count == 0 || buf.All[^1].Time < cutoff)
+                    _buffers.TryRemove(pair.Key, out _);
+            }
+        }
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -571,6 +625,28 @@ public class PayloadDefenseModule(
             .FirstOrDefault(f => f.FieldType.Name == "OneBotClient");
     }
 
+    /// <summary>QChat v5.8+：客户端藏在 private QChatConnection connection.Active；
+    /// 旧版回退 oneBotClient。返回 object（OneBotClient / 官方机器人后端均可能）。</summary>
+    private object? GetCurrentClient()
+    {
+        if (_qChatService == null) return null;
+        try
+        {
+            Type type = _qChatService.GetType();
+            FieldInfo? connectionField = type.GetField("connection", BindingFlags.NonPublic | BindingFlags.Instance);
+            object? connection = connectionField?.GetValue(_qChatService);
+            if (connection != null)
+            {
+                object? active = connection.GetType()
+                    .GetProperty("Active", BindingFlags.Public | BindingFlags.Instance)
+                    ?.GetValue(connection);
+                if (active != null) return active;
+            }
+            return FindOneBotClientField()?.GetValue(_qChatService);
+        }
+        catch { return null; }
+    }
+
     private void TrySubscribe()
     {
         if (_destroyed) return;
@@ -578,8 +654,7 @@ public class PayloadDefenseModule(
         try
         {
             if (_qChatService == null) return;
-            FieldInfo? field = FindOneBotClientField();
-            object? client = field?.GetValue(_qChatService);
+            object? client = GetCurrentClient();
             if (client == null) return;
 
             EventInfo? eventInfo = client.GetType().GetEvent("EventReceived", BindingFlags.Public | BindingFlags.Instance);
@@ -612,13 +687,16 @@ public class PayloadDefenseModule(
     private void Unsubscribe()
     {
         _subscribed = false;
-        if (_client == null || _eventBridge == null) return;
-        try
+        if (_client != null && _eventBridge != null)
         {
-            EventInfo? eventInfo = _client.GetType().GetEvent("EventReceived", BindingFlags.Public | BindingFlags.Instance);
-            eventInfo?.RemoveEventHandler(_client, _eventBridge);
+            try
+            {
+                EventInfo? eventInfo = _client.GetType().GetEvent("EventReceived", BindingFlags.Public | BindingFlags.Instance);
+                eventInfo?.RemoveEventHandler(_client, _eventBridge);
+            }
+            catch { /* 客户端已销毁 */ }
         }
-        catch { /* 客户端已销毁 */ }
+        _client = null;
     }
 
     /// <summary>
